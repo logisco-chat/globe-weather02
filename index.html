@@ -169,34 +169,58 @@
     async function handleGlobeClick(x, y) {
       const coords = screenToLatLng(x, y);
       if (!coords) return;
-      autoRotate = false; selectedPoint = coords;
-      card.innerHTML = '<p class="hint">⏳ جاري تحليل الطقس والموقع...</p>';
+      autoRotate = false; 
+      selectedPoint = coords;
+      card.innerHTML = '<p class="hint">⏳ جاري الاتصال بخوادم الطقس...</p>';
 
+      const lat = coords.lat.toFixed(3);
+      const lng = coords.lng.toFixed(3);
+
+      // محاولة 1: Open-Meteo
       try {
-        const weatherUrl = `https://open-meteo.com{coords.lat.toFixed(4)}&longitude=${coords.lng.toFixed(4)}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m`;
-        const geoUrl = `https://bigdatacloud.net{coords.lat.toFixed(4)}&longitude=${coords.lng.toFixed(4)}&localityLanguage=ar`;
-        const [weatherRes, geoRes] = await Promise.all([fetch(weatherUrl), fetch(geoUrl).catch(() => null)]);
-        const weatherData = await weatherRes.json();
-        const geoData = geoRes ? await geoRes.json() : {};
+        const res = await fetch(`https://open-meteo.com{lat}&longitude=${lng}&current_weather=true`);
+        if (res.ok) {
+          const data = await res.json();
+          const cw = data.current_weather;
+          card.innerHTML = `
+            <div class="city-name">📍 إحداثيات الموقع</div>
+            <div class="coords">${lat}°, ${lng}°</div>
+            <div class="temp">${Math.round(cw.temperature)}°C</div>
+            <div class="desc">${getWeatherDesc(cw.weathercode)}</div>
+            <div class="details">
+              <span>💨 الرياح: ${cw.windspeed} كم/س</span>
+              <span>🧭 الاتجاه: ${cw.winddirection}°</span>
+            </div>
+          `;
+          return;
+        }
+      } catch (e) {}
 
-        const current = weatherData.current;
-        const placeName = geoData.city || geoData.locality || geoData.countryName || "محيط / منطقة مفتوحة";
-        const country = geoData.countryName && geoData.city ? `، ${geoData.countryName}` : "";
+      // محاولة 2: wttr.in
+      try {
+        const res2 = await fetch(`https://wttr.in{lat},${lng}?format=j1`);
+        if (res2.ok) {
+          const data2 = await res2.json();
+          const cur = data2.current_condition;
+          const area = data2.nearest_area && data2.nearest_area ? data2.nearest_area.country.value : "موقع محدد";
+          card.innerHTML = `
+            <div class="city-name">📍 ${area}</div>
+            <div class="coords">${lat}°, ${lng}°</div>
+            <div class="temp">${cur.temp_C}°C</div>
+            <div class="desc">☁️ الحالة: ${cur.weatherDesc.value}</div>
+            <div class="details">
+              <span>💧 الرطوبة: ${cur.humidity}%</span>
+              <span>💨 الرياح: ${cur.windspeedKmph} كم/س</span>
+            </div>
+          `;
+          return;
+        }
+      } catch (e) {}
 
-        card.innerHTML = `
-          <div class="city-name">📍 ${placeName}${country}</div>
-          <div class="coords">${coords.lat.toFixed(2)}°, ${coords.lng.toFixed(2)}°</div>
-          <div class="temp">${Math.round(current.temperature_2m)}°C</div>
-          <div class="desc">${getWeatherDesc(current.weather_code)}</div>
-          <div class="details">
-            <span>💧 الرطوبة: ${current.relative_humidity_2m}%</span>
-            <span>💨 الرياح: ${current.wind_speed_10m} كم/س</span>
-          </div>
-        `;
-      } catch (error) {
-        card.innerHTML = '<p class="hint" style="color:#f87171;">❌ تعذر جلب البيانات، حاول مرة أخرى</p>';
-      }
+      // في حال حظر الشبكة لجميع الاتصالات الخارجية
+      card.innerHTML = `<p class="hint" style="color:#f87171;">⚠️ الشبكة تمنع الاتصال بخوادم الطقس الخارجية.<br>الإحداثيات المحددة: ${lat}°, ${lng}°</p>`;
     }
+
     draw();
   </script>
 </body>
