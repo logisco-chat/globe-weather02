@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>رادار الطقس العالمي</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #020617; color: #fff; overflow: hidden; display: flex; justify-content: center; align-items: center; height: 100vh; }
+    canvas { cursor: grab; max-width: 100%; max-height: 100%; }
+    canvas:active { cursor: grabbing; }
+    #weather-card {
+      position: absolute; bottom: 20px; right: 20px;
+      background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(12px);
+      border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 16px;
+      padding: 18px; width: 280px; box-shadow: 0 10px 30px rgba(0,0,0,0.8); z-index: 10;
+    }
+    .hint { font-size: 13px; color: #94a3b8; text-align: center; line-height: 1.5; }
+    .city-name { font-size: 18px; font-weight: bold; color: #38bdf8; margin-bottom: 4px; }
+    .coords { font-size: 12px; color: #64748b; margin-bottom: 6px; direction: ltr; text-align: right; }
+    .temp { font-size: 36px; font-weight: 800; margin: 6px 0; color: #f8fafc; }
+    .desc { font-size: 15px; color: #e2e8f0; margin-bottom: 10px; }
+    .details { display: flex; justify-content: space-between; font-size: 13px; color: #cbd5e1; border-top: 1px solid rgba(255,255,255,0.12); padding-top: 8px; }
+  </style>
+</head>
+<body>
+  <canvas id="globeCanvas"></canvas>
+  <div id="weather-card">
+    <p class="hint">🌍 اسحب لتدوير الكرة واضغط على أي دولة لمعرفة الطقس</p>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('globeCanvas');
+    const ctx = canvas.getContext('2d');
+    const card = document.getElementById('weather-card');
+
+    let width, height, radius, cx, cy;
+    let rotLng = -15, rotLat = 0.35;
+    let isDragging = false, dragMoved = false, lastX = 0, lastY = 0;
+    let autoRotate = true, selectedPoint = null;
+
+    // إحداثيات واضحة للقارات
+    const continents = [
+      // إفريقيا
+      [,[35,-5],[28,-13],[21,-17],[14,-17],[5,-8],,[-5,12],[-17,12],[-34,18],[-34,26],[-26,33],[-11,40],,,,,,,],
+      // أوروبا
+      [[36,-6],[37,-9],[43,-9],[43,-2],[48,-5],,,,,,,,,,,,,,,,[36,-6]],
+      // آسيا والجزيرة العربية
+      [,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,],
+      // أمريكا الشمالية
+      [[8,-78],[15,-83],[21,-87],[19,-96],[26,-97],[30,-89],[25,-80],[35,-75],[45,-66],[52,-56],[60,-65],[68,-82],[71,-100],[70,-130],[71,-156],[60,-165],[55,-160],[58,-136],[49,-124],[34,-120],[23,-110],[16,-95],[8,-78]],
+      // أمريكا الجنوبية
+      [[11,-75],[10,-62],[5,-52],[-5,-35],[-13,-38],[-23,-43],[-34,-53],[-41,-63],[-54,-68],[-52,-75],[-40,-73],[-18,-71],[-5,-81],[2,-78],[11,-75]],
+      // أستراليا
+      [[-12,131],[-15,141],[-11,142],[-19,147],[-28,153],[-38,149],[-38,140],[-34,135],[-32,126],[-35,117],[-22,114],[-15,124],[-12,131]],
+      // جرينلاند
+      [[60,-44],[65,-38],[76,-20],[83,-32],[82,-55],[76,-68],[68,-53],[60,-44]]
+    ];
+
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+      cx = width / 2; cy = height / 2;
+      radius = Math.min(width, height) * 0.38;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function project(lat, lng) {
+      const phi = (90 - lat) * (Math.PI / 180);
+      const theta = (lng + rotLng) * (Math.PI / 180);
+      let x = radius * Math.sin(phi) * Math.sin(theta);
+      let y = radius * Math.cos(phi);
+      let z = radius * Math.sin(phi) * Math.cos(theta);
+      const y2 = y * Math.cos(rotLat) - z * Math.sin(rotLat);
+      const z2 = y * Math.sin(rotLat) + z * Math.cos(rotLat);
+      return { x: cx + x, y: cy - y2, z: z2 };
+    }
+
+    function screenToLatLng(screenX, screenY) {
+      const dx = screenX - cx, dy = -(screenY - cy);
+      if (Math.sqrt(dx * dx + dy * dy) > radius) return null;
+      const z2 = Math.sqrt(radius * radius - dx * dx - dy * dy);
+      const y = dy * Math.cos(-rotLat) - z2 * Math.sin(-rotLat);
+      const z = dy * Math.sin(-rotLat) + z2 * Math.cos(-rotLat);
+      const lat = 90 - Math.acos(y / radius) * (180 / Math.PI);
+      let lng = Math.atan2(dx, z) * (180 / Math.PI) - rotLng;
+      return { lat, lng: ((lng + 540) % 360) - 180 };
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, width, height);
+      const glow = ctx.createRadialGradient(cx, cy, radius * 0.88, cx, cy, radius * 1.15);
+      glow.addColorStop(0, 'rgba(56, 189, 248, 0.35)');
+      glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(cx, cy, radius * 1.15, 0, Math.PI * 2); ctx.fill();
+
+      const ocean = ctx.createRadialGradient(cx - radius * 0.3, cy - radius * 0.3, radius * 0.1, cx, cy, radius);
+      ocean.addColorStop(0, '#1e40af'); ocean.addColorStop(1, '#091534');
+      ctx.fillStyle = ocean;
+      ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
+
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.clip();
+
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)'; ctx.lineWidth = 1;
+      for (let lat = -60; lat <= 60; lat += 30) {
+        ctx.beginPath();
+        for (let lng = -180; lng <= 180; lng += 5) {
+          const p = project(lat, lng);
+          if (p.z > 0) lng === -180 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y);
+          else ctx.moveTo(p.x, p.y);
+        }
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#15803d'; ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.3;
+      continents.forEach(poly => {
+        ctx.beginPath(); let started = false;
+        poly.forEach(([lat, lng]) => {
+          const p = project(lat, lng);
+          if (p.z > -15) {
+            if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+            else ctx.lineTo(p.x, p.y);
+          }
+        });
+        if (started) { ctx.closePath(); ctx.fill(); ctx.stroke(); }
+      });
+
+      if (selectedPoint) {
+        const p = project(selectedPoint.lat, selectedPoint.lng);
+        if (p.z > 0) {
+          ctx.fillStyle = '#ef4444'; ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+        }
+      }
+      ctx.restore();
+      if (autoRotate && !isDragging) rotLng += 0.2;
+      requestAnimationFrame(draw);
+    }
+
+    function startDrag(x, y) { isDragging = true; dragMoved = false; lastX = x; lastY = y; }
+    function moveDrag(x, y) {
+      if (!isDragging) return;
+      if (Math.abs(x - lastX) > 3 || Math.abs(y - lastY) > 3) dragMoved = true;
+      rotLng += (x - lastX) * 0.4;
+      rotLat = Math.max(-1.2, Math.min(1.2, rotLat + (y - lastY) * 0.005));
+      lastX = x; lastY = y;
+    }
+    function endDrag(x, y) { isDragging = false; if (!dragMoved) handleGlobeClick(x, y); }
+
+    canvas.addEventListener('mousedown', e => startDrag(e.clientX, e.clientY));
+    window.addEventListener('mousemove', e => moveDrag(e.clientX, e.clientY));
+    window.addEventListener('mouseup', e => { if (isDragging) endDrag(e.clientX, e.clientY); });
+    canvas.addEventListener('touchstart', e => startDrag(e.touches.clientX, e.touches.clientY));
+    window.addEventListener('touchmove', e => moveDrag(e.touches.clientX, e.touches.clientY));
+    window.addEventListener('touchend', e => { if (isDragging) endDrag(lastX, lastY); });
+
+    function getWeatherDesc(code) {
+      const codes = {
+        0: "☀️ سماء صافية", 1: "🌤️ صافي غالباً", 2: "⛅ غائم جزئياً", 3: "☁️ غائم كلياً",
+        45: "🌫️ ضباب", 51: "🌦️ رذاذ خفيف", 61: "🌧️ أمطار خفيفة", 63: "🌧️ أمطار متوسطة",
+        65: "⛈️ أمطار غزيرة", 71: "❄️ ثلوج", 80: "🌦️ زخات مطر", 95: "⛈️ عواصف رعدية"
+      };
+      return codes[code] || "🌤️ طقس معتدل";
+    }
+
+    async function handleGlobeClick(x, y) {
+      const coords = screenToLatLng(x, y);
+      if (!coords) return;
+      autoRotate = false; selectedPoint = coords;
+      card.innerHTML = '<p class="hint">⏳ جاري تحليل الطقس والموقع...</p>';
+
+      try {
+        const weatherUrl = `https://open-meteo.com{coords.lat.toFixed(4)}&longitude=${coords.lng.toFixed(4)}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m`;
+        const geoUrl = `https://bigdatacloud.net{coords.lat.toFixed(4)}&longitude=${coords.lng.toFixed(4)}&localityLanguage=ar`;
+        const [weatherRes, geoRes] = await Promise.all([fetch(weatherUrl), fetch(geoUrl).catch(() => null)]);
+        const weatherData = await weatherRes.json();
+        const geoData = geoRes ? await geoRes.json() : {};
+
+        const current = weatherData.current;
+        const placeName = geoData.city || geoData.locality || geoData.countryName || "محيط / منطقة مفتوحة";
+        const country = geoData.countryName && geoData.city ? `، ${geoData.countryName}` : "";
+
+        card.innerHTML = `
+          <div class="city-name">📍 ${placeName}${country}</div>
+          <div class="coords">${coords.lat.toFixed(2)}°, ${coords.lng.toFixed(2)}°</div>
+          <div class="temp">${Math.round(current.temperature_2m)}°C</div>
+          <div class="desc">${getWeatherDesc(current.weather_code)}</div>
+          <div class="details">
+            <span>💧 الرطوبة: ${current.relative_humidity_2m}%</span>
+            <span>💨 الرياح: ${current.wind_speed_10m} كم/س</span>
+          </div>
+        `;
+      } catch (error) {
+        card.innerHTML = '<p class="hint" style="color:#f87171;">❌ تعذر جلب البيانات، حاول مرة أخرى</p>';
+      }
+    }
+    draw();
+  </script>
+</body>
+</html>
