@@ -21,9 +21,16 @@
     .temp { font-size: 36px; font-weight: 800; margin: 6px 0; color: #f8fafc; }
     .desc { font-size: 15px; color: #e2e8f0; margin-bottom: 10px; }
     .details { display: flex; justify-content: space-between; font-size: 13px; color: #cbd5e1; border-top: 1px solid rgba(255,255,255,0.12); padding-top: 8px; }
+    #map-status {
+      position: absolute; top: 14px; left: 14px;
+      background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #94a3b8; font-size: 12px; padding: 6px 12px; border-radius: 999px; z-index: 10;
+    }
   </style>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
 </head>
 <body>
+  <div id="map-status">🌐 جاري تحميل خريطة العالم...</div>
   <canvas id="globeCanvas"></canvas>
   <div id="weather-card">
     <p class="hint">🌍 اسحب لتدوير الكرة واضغط على أي دولة أو مدينة لمعرفة الطقس</p>
@@ -36,41 +43,27 @@
     const canvas = document.getElementById('globeCanvas');
     const ctx = canvas.getContext('2d');
     const card = document.getElementById('weather-card');
+    const statusEl = document.getElementById('map-status');
 
     let width, height, radius, cx, cy;
-    let rotLng = -15, rotLat = 0.35;
+    let rotLng = -10, rotLat = 0.45;
     let isDragging = false, dragMoved = false, lastX = 0, lastY = 0;
     let autoRotate = true, selectedPoint = null;
+
+    // قائمة الحلقات الجغرافية [ [lat, lng], ... ]
+    let worldRings = [];
 
     const cities = [
       { name: "الجزائر", lat: 36.75, lng: 3.05 },
       { name: "القاهرة", lat: 30.04, lng: 31.23 },
       { name: "الرياض", lat: 24.71, lng: 46.67 },
       { name: "باريس", lat: 48.85, lng: 2.35 },
+      { name: "لندن", lat: 51.50, lng: -0.12 },
       { name: "نيويورك", lat: 40.71, lng: -74.00 },
       { name: "طوكيو", lat: 35.67, lng: 139.65 },
+      { name: "موسكو", lat: 55.75, lng: 37.61 },
       { name: "ريو دي جانيرو", lat: -22.90, lng: -43.17 },
       { name: "سيدني", lat: -33.86, lng: 151.20 }
-    ];
-
-    // مضلعات القارات [lat, lng] للرسم المباشر على سطح الكرة
-    const continents = [
-      // أمريكا الشمالية
-      [[15, -92], [20, -105], [32, -117], [48, -125], [60, -145], [71, -156], [66, -168], [55, -133], [49, -67], [41, -71], [25, -80], [18, -88]],
-      // جرينلاند
-      [[60, -44], [76, -68], [82, -30], [70, -22]],
-      // أمريكا الجنوبية
-      [[11, -72], [8, -60], [0, -50], [-8, -35], [-23, -43], [-35, -57], [-54, -68], [-40, -73], [-18, -71], [-4, -81], [7, -77]],
-      // أوروبا
-      [[36, -9], [43, -9], [48, -5], [51, 2], [54, 8], [58, 11], [60, 25], [70, 28], [65, 42], [45, 38], [41, 29], [37, 22], [38, 15], [44, 12], [43, 4], [36, -5]],
-      // إفريقيا
-      [[37, -6], [36, 10], [31, 32], [15, 43], [11, 51], [-12, 40], [-26, 33], [-34, 18], [-17, 12], [5, 9], [15, -17], [28, -13]],
-      // مدغشقر
-      [[-12, 49], [-16, 50], [-25, 47], [-24, 44], [-15, 46]],
-      // آسيا والجزيرة العربية
-      [[41, 29], [45, 38], [65, 42], [72, 60], [73, 105], [66, 170], [52, 141], [35, 130], [22, 114], [10, 106], [1, 104], [13, 100], [22, 88], [8, 77], [24, 67], [26, 56], [13, 43], [30, 35], [36, 36]],
-      // أستراليا
-      [[-12, 131], [-15, 142], [-25, 153], [-38, 147], [-35, 137], [-32, 115], [-22, 114]]
     ];
 
     function resize() {
@@ -104,33 +97,83 @@
       return { lat, lng: ((lng + 540) % 360) - 180 };
     }
 
-    function drawContinents() {
-      ctx.fillStyle = 'rgba(22, 163, 74, 0.45)';
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
-      ctx.lineWidth = 1.3;
+    function extractRingsFromGeoJSON(geojson) {
+      const rings = [];
+      const addPolygon = (coords) => {
+        // coords is array of linear rings: [ [ [lng, lat], ... ], ... ]
+        coords.forEach(ring => {
+          if (!Array.isArray(ring) || ring.length < 3) return;
+          rings.push(ring.map(([lng, lat]) => [lat, lng]));
+        });
+      };
 
-      continents.forEach(poly => {
-        const pts = poly.map(([lat, lng]) => project(lat, lng));
+      const handleGeom = (geom) => {
+        if (!geom) return;
+        if (geom.type === 'Polygon') addPolygon(geom.coordinates);
+        else if (geom.type === 'MultiPolygon') geom.coordinates.forEach(addPolygon);
+        else if (geom.type === 'GeometryCollection') geom.geometries.forEach(handleGeom);
+      };
 
-        for (let i = 0; i < pts.length; i++) {
-          const p1 = pts[i];
-          const p2 = pts[(i + 1) % pts.length];
-          if (p1.z > 0 && p2.z > 0) {
-            ctx.beginPath();
-            ctx.moveTo(p1.x, p1.y);
-            ctx.lineTo(p2.x, p2.y);
-            ctx.stroke();
+      if (geojson.type === 'FeatureCollection') {
+        geojson.features.forEach(f => handleGeom(f.geometry));
+      } else if (geojson.type === 'Feature') {
+        handleGeom(geojson.geometry);
+      } else {
+        handleGeom(geojson);
+      }
+      return rings;
+    }
+
+    async function loadWorldMap() {
+      try {
+        const res = await fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+        if (!res.ok) throw new Error('Network error');
+        const topo = await res.json();
+        const geo = topojson.feature(topo, topo.objects.countries);
+        worldRings = extractRingsFromGeoJSON(geo);
+        statusEl.textContent = '🗺️ خريطة العالم الحقيقية جاهزة';
+        setTimeout(() => { statusEl.style.opacity = '0.35'; }, 2500);
+      } catch (e) {
+        statusEl.textContent = '⚠️ تعذر تحميل الخريطة التفصيلية';
+      }
+    }
+    loadWorldMap();
+
+    function drawWorldMap() {
+      if (!worldRings.length) return;
+
+      ctx.fillStyle = 'rgba(22, 163, 74, 0.42)';
+      ctx.strokeStyle = 'rgba(134, 239, 172, 0.75)';
+      ctx.lineWidth = 0.9;
+
+      for (let r = 0; r < worldRings.length; r++) {
+        const ring = worldRings[r];
+        let inPath = false;
+        let hasFront = false;
+
+        ctx.beginPath();
+        for (let i = 0; i < ring.length; i++) {
+          const [lat, lng] = ring[i];
+          const p = project(lat, lng);
+
+          if (p.z > 0) {
+            hasFront = true;
+            if (!inPath) {
+              ctx.moveTo(p.x, p.y);
+              inPath = true;
+            } else {
+              ctx.lineTo(p.x, p.y);
+            }
+          } else {
+            inPath = false;
           }
         }
 
-        const frontPts = pts.filter(p => p.z > 0);
-        if (frontPts.length >= 3) {
-          ctx.beginPath();
-          frontPts.forEach((p, idx) => idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-          ctx.closePath();
+        if (hasFront) {
           ctx.fill();
+          ctx.stroke();
         }
-      });
+      }
     }
 
     function draw() {
@@ -153,19 +196,8 @@
       ctx.save();
       ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.clip();
 
-      // القارات
-      drawContinents();
-
-      // تظليل ثلاثي الأبعاد
-      const shade = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.2, cx, cy, radius);
-      shade.addColorStop(0, 'rgba(255,255,255,0.08)');
-      shade.addColorStop(0.7, 'rgba(0,0,0,0.12)');
-      shade.addColorStop(1, 'rgba(2,6,23,0.72)');
-      ctx.fillStyle = shade;
-      ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
-
-      // خطوط العرض
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+      // خطوط العرض والطول الخفيفة
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
       ctx.lineWidth = 1;
       for (let lat = -60; lat <= 60; lat += 30) {
         ctx.beginPath();
@@ -176,6 +208,26 @@
         }
         ctx.stroke();
       }
+      for (let lng = -180; lng < 180; lng += 30) {
+        ctx.beginPath();
+        for (let lat = -90; lat <= 90; lat += 5) {
+          const p = project(lat, lng);
+          if (p.z > 0) lat === -90 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y);
+          else ctx.moveTo(p.x, p.y);
+        }
+        ctx.stroke();
+      }
+
+      // خريطة الدول والقارات الحقيقية
+      drawWorldMap();
+
+      // تظليل ثلاثي الأبعاد لإعطاء عمق كروي
+      const shade = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.2, cx, cy, radius);
+      shade.addColorStop(0, 'rgba(255,255,255,0.06)');
+      shade.addColorStop(0.75, 'rgba(0,0,0,0.12)');
+      shade.addColorStop(1, 'rgba(2,6,23,0.72)');
+      ctx.fillStyle = shade;
+      ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
 
       // المدن المرجعية
       ctx.font = 'bold 12px system-ui';
@@ -199,7 +251,7 @@
       }
 
       ctx.restore();
-      if (autoRotate && !isDragging) rotLng += 0.25;
+      if (autoRotate && !isDragging) rotLng += 0.2;
       requestAnimationFrame(draw);
     }
 
