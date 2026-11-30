@@ -9,12 +9,39 @@
     body { background: #020617; color: #fff; overflow: hidden; display: flex; justify-content: center; align-items: center; height: 100vh; }
     canvas { cursor: grab; max-width: 100%; max-height: 100%; touch-action: none; }
     canvas:active { cursor: grabbing; }
+
+    #zoom-controls {
+      position: absolute; top: 16px; right: 16px;
+      display: flex; flex-direction: column; gap: 8px; z-index: 10;
+    }
+    .zoom-btn {
+      width: 38px; height: 38px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #fff; font-size: 20px; font-weight: bold; cursor: pointer;
+    }
+    .zoom-btn:hover { background: rgba(30, 41, 59, 0.95); }
+
     #weather-card {
       position: absolute; bottom: 20px; right: 20px;
-      background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(12px);
+      background: rgba(15, 23, 42, 0.94); backdrop-filter: blur(12px);
       border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 16px;
-      padding: 18px; width: 280px; box-shadow: 0 10px 30px rgba(0,0,0,0.8); z-index: 10;
+      padding: 16px; width: 310px; max-width: calc(100vw - 40px);
+      box-shadow: 0 10px 30px rgba(0,0,0,0.85); z-index: 10;
     }
+    .search-box {
+      display: flex; gap: 6px; margin-bottom: 12px;
+    }
+    .search-input {
+      flex: 1; background: rgba(2, 6, 23, 0.85); border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 10px; padding: 8px 10px; color: #fff; font-size: 13px; outline: none;
+    }
+    .search-input:focus { border-color: #38bdf8; }
+    .search-btn {
+      background: #0284c7; color: #fff; border: none; border-radius: 10px;
+      padding: 0 12px; font-size: 13px; font-weight: bold; cursor: pointer;
+    }
+    .search-btn:hover { background: #0369a1; }
+
     .hint { font-size: 13px; color: #94a3b8; text-align: center; line-height: 1.5; }
     .city-name { font-size: 18px; font-weight: bold; color: #38bdf8; margin-bottom: 4px; }
     .coords { font-size: 12px; color: #64748b; margin-bottom: 6px; direction: ltr; text-align: right; }
@@ -22,7 +49,7 @@
     .desc { font-size: 15px; color: #e2e8f0; margin-bottom: 10px; }
     .details { display: flex; justify-content: space-between; font-size: 13px; color: #cbd5e1; border-top: 1px solid rgba(255,255,255,0.12); padding-top: 8px; }
     #map-status {
-      position: absolute; top: 14px; left: 14px;
+      position: absolute; top: 16px; left: 16px;
       background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(148, 163, 184, 0.25);
       color: #94a3b8; font-size: 12px; padding: 6px 12px; border-radius: 999px; z-index: 10;
     }
@@ -31,9 +58,22 @@
 </head>
 <body>
   <div id="map-status">🌐 جاري تحميل خريطة العالم...</div>
+
+  <div id="zoom-controls">
+    <button class="zoom-btn" id="zoomIn" title="تقريب">+</button>
+    <button class="zoom-btn" id="zoomOut" title="تصغير">−</button>
+  </div>
+
   <canvas id="globeCanvas"></canvas>
+
   <div id="weather-card">
-    <p class="hint">🌍 اسحب لتدوير الكرة واضغط على أي دولة أو مدينة لمعرفة الطقس</p>
+    <div class="search-box">
+      <input type="text" id="citySearch" class="search-input" placeholder="ابحث عن مدينة (مثال: باتنة، مروانة)...">
+      <button type="button" id="searchBtn" class="search-btn">بحث</button>
+    </div>
+    <div id="weather-content">
+      <p class="hint">🌍 اسحب لتدوير الكرة، قرّب بالـ (+) أو ابحث عن مدينة لمعرفة الطقس</p>
+    </div>
   </div>
 
   <script>
@@ -42,38 +82,58 @@
 
     const canvas = document.getElementById('globeCanvas');
     const ctx = canvas.getContext('2d');
-    const card = document.getElementById('weather-card');
+    const contentEl = document.getElementById('weather-content');
     const statusEl = document.getElementById('map-status');
+    const citySearch = document.getElementById('citySearch');
+    const searchBtn = document.getElementById('searchBtn');
+    const zoomInBtn = document.getElementById('zoomIn');
+    const zoomOutBtn = document.getElementById('zoomOut');
 
-    let width, height, radius, cx, cy;
-    let rotLng = -10, rotLat = 0.45;
+    let width, height, baseRadius, radius, cx, cy;
+    let zoom = 1.0;
+    let rotLng = -6, rotLat = 0.62; // توجيه مبدئي نحو شمال إفريقيا والجزائر
     let isDragging = false, dragMoved = false, lastX = 0, lastY = 0;
-    let autoRotate = true, selectedPoint = null;
-
-    // قائمة الحلقات الجغرافية [ [lat, lng], ... ]
+    let autoRotate = false, selectedPoint = null;
     let worldRings = [];
 
     const cities = [
       { name: "الجزائر", lat: 36.75, lng: 3.05 },
+      { name: "باتنة", lat: 35.55, lng: 6.17 },
+      { name: "مروانة", lat: 35.63, lng: 5.91 },
       { name: "القاهرة", lat: 30.04, lng: 31.23 },
       { name: "الرياض", lat: 24.71, lng: 46.67 },
       { name: "باريس", lat: 48.85, lng: 2.35 },
       { name: "لندن", lat: 51.50, lng: -0.12 },
       { name: "نيويورك", lat: 40.71, lng: -74.00 },
       { name: "طوكيو", lat: 35.67, lng: 139.65 },
-      { name: "موسكو", lat: 55.75, lng: 37.61 },
       { name: "ريو دي جانيرو", lat: -22.90, lng: -43.17 },
       { name: "سيدني", lat: -33.86, lng: 151.20 }
     ];
+
+    function updateRadius() {
+      baseRadius = Math.min(width, height) * 0.38;
+      radius = baseRadius * zoom;
+    }
 
     function resize() {
       width = canvas.width = window.innerWidth;
       height = canvas.height = window.innerHeight;
       cx = width / 2; cy = height / 2;
-      radius = Math.min(width, height) * 0.38;
+      updateRadius();
     }
     window.addEventListener('resize', resize);
     resize();
+
+    function setZoom(newZoom) {
+      zoom = Math.max(0.75, Math.min(2.6, newZoom));
+      updateRadius();
+    }
+    zoomInBtn.addEventListener('click', () => setZoom(zoom + 0.25));
+    zoomOutBtn.addEventListener('click', () => setZoom(zoom - 0.25));
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      setZoom(zoom + (e.deltaY < 0 ? 0.15 : -0.15));
+    }, { passive: false });
 
     function project(lat, lng) {
       const phi = (90 - lat) * (Math.PI / 180);
@@ -88,11 +148,12 @@
 
     function screenToLatLng(screenX, screenY) {
       const dx = screenX - cx, dy = -(screenY - cy);
-      if (Math.sqrt(dx * dx + dy * dy) > radius) return null;
-      const z2 = Math.sqrt(radius * radius - dx * dx - dy * dy);
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > radius) return null;
+      const z2 = Math.sqrt(Math.max(0, radius * radius - dx * dx - dy * dy));
       const y = dy * Math.cos(-rotLat) - z2 * Math.sin(-rotLat);
       const z = dy * Math.sin(-rotLat) + z2 * Math.cos(-rotLat);
-      const lat = 90 - Math.acos(y / radius) * (180 / Math.PI);
+      const lat = 90 - Math.acos(Math.max(-1, Math.min(1, y / radius))) * (180 / Math.PI);
       let lng = Math.atan2(dx, z) * (180 / Math.PI) - rotLng;
       return { lat, lng: ((lng + 540) % 360) - 180 };
     }
@@ -100,27 +161,20 @@
     function extractRingsFromGeoJSON(geojson) {
       const rings = [];
       const addPolygon = (coords) => {
-        // coords is array of linear rings: [ [ [lng, lat], ... ], ... ]
         coords.forEach(ring => {
           if (!Array.isArray(ring) || ring.length < 3) return;
           rings.push(ring.map(([lng, lat]) => [lat, lng]));
         });
       };
-
       const handleGeom = (geom) => {
         if (!geom) return;
         if (geom.type === 'Polygon') addPolygon(geom.coordinates);
         else if (geom.type === 'MultiPolygon') geom.coordinates.forEach(addPolygon);
         else if (geom.type === 'GeometryCollection') geom.geometries.forEach(handleGeom);
       };
-
-      if (geojson.type === 'FeatureCollection') {
-        geojson.features.forEach(f => handleGeom(f.geometry));
-      } else if (geojson.type === 'Feature') {
-        handleGeom(geojson.geometry);
-      } else {
-        handleGeom(geojson);
-      }
+      if (geojson.type === 'FeatureCollection') geojson.features.forEach(f => handleGeom(f.geometry));
+      else if (geojson.type === 'Feature') handleGeom(geojson.geometry);
+      else handleGeom(geojson);
       return rings;
     }
 
@@ -141,7 +195,6 @@
 
     function drawWorldMap() {
       if (!worldRings.length) return;
-
       ctx.fillStyle = 'rgba(22, 163, 74, 0.42)';
       ctx.strokeStyle = 'rgba(134, 239, 172, 0.75)';
       ctx.lineWidth = 0.9;
@@ -155,20 +208,14 @@
         for (let i = 0; i < ring.length; i++) {
           const [lat, lng] = ring[i];
           const p = project(lat, lng);
-
           if (p.z > 0) {
             hasFront = true;
-            if (!inPath) {
-              ctx.moveTo(p.x, p.y);
-              inPath = true;
-            } else {
-              ctx.lineTo(p.x, p.y);
-            }
+            if (!inPath) { ctx.moveTo(p.x, p.y); inPath = true; }
+            else { ctx.lineTo(p.x, p.y); }
           } else {
             inPath = false;
           }
         }
-
         if (hasFront) {
           ctx.fill();
           ctx.stroke();
@@ -196,7 +243,7 @@
       ctx.save();
       ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.clip();
 
-      // خطوط العرض والطول الخفيفة
+      // خطوط العرض والطول
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
       ctx.lineWidth = 1;
       for (let lat = -60; lat <= 60; lat += 30) {
@@ -218,10 +265,10 @@
         ctx.stroke();
       }
 
-      // خريطة الدول والقارات الحقيقية
+      // خريطة الدول
       drawWorldMap();
 
-      // تظليل ثلاثي الأبعاد لإعطاء عمق كروي
+      // تظليل ثلاثي الأبعاد
       const shade = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.2, cx, cy, radius);
       shade.addColorStop(0, 'rgba(255,255,255,0.06)');
       shade.addColorStop(0.75, 'rgba(0,0,0,0.12)');
@@ -258,7 +305,7 @@
     function startDrag(x, y) { isDragging = true; dragMoved = false; lastX = x; lastY = y; }
     function moveDrag(x, y) {
       if (!isDragging) return;
-      if (Math.abs(x - lastX) > 3 || Math.abs(y - lastY) > 3) dragMoved = true;
+      if (Math.abs(x - lastX) > 4 || Math.abs(y - lastY) > 4) dragMoved = true;
       rotLng += (x - lastX) * 0.4;
       rotLat = Math.max(-1.2, Math.min(1.2, rotLat + (y - lastY) * 0.005));
       lastX = x; lastY = y;
@@ -272,32 +319,27 @@
     window.addEventListener('touchmove', e => { if (e.touches.length) moveDrag(e.touches[0].clientX, e.touches[0].clientY); });
     window.addEventListener('touchend', e => { if (isDragging) endDrag(lastX, lastY); });
 
-    async function handleGlobeClick(x, y) {
-      const coords = screenToLatLng(x, y);
-      if (!coords) return;
+    async function fetchWeatherByCoords(lat, lng, customLabel = "") {
       autoRotate = false;
-      selectedPoint = coords;
-      card.innerHTML = '<p class="hint">⏳ جاري جلب بيانات الطقس...</p>';
-
-      const lat = coords.lat.toFixed(3);
-      const lng = coords.lng.toFixed(3);
+      selectedPoint = { lat: Number(lat), lng: Number(lng) };
+      contentEl.innerHTML = '<p class="hint">⏳ جاري جلب بيانات الطقس...</p>';
 
       try {
-        const url = `https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lng}&appid=${API_KEY}&units=metric&lang=ar`;
+        const url = `https://api.openweathermap.org/data/2.5/weather?lat=${Number(lat).toFixed(3)}&lon=${Number(lng).toFixed(3)}&appid=${API_KEY}&units=metric&lang=ar`;
         const response = await fetch(url);
         const data = await response.json();
 
-        if (data.cod !== 200) {
-          card.innerHTML = `<p class="hint" style="color:#f87171;">⚠️ رسالة الخادم: ${data.message}</p>`;
+        if (Number(data.cod) !== 200) {
+          contentEl.innerHTML = `<p class="hint" style="color:#f87171;">⚠️ ${data.message || 'خطأ في مفتاح API'}</p>`;
           return;
         }
 
-        const placeName = data.name ? data.name : "منطقة مفتوحة / بحرية";
+        const placeName = customLabel || (data.name ? data.name : "منطقة مفتوحة / بحرية");
         const desc = (data.weather && data.weather[0]) ? data.weather[0].description : "معتدل";
 
-        card.innerHTML = `
+        contentEl.innerHTML = `
           <div class="city-name">📍 ${placeName}</div>
-          <div class="coords">${lat}°, ${lng}°</div>
+          <div class="coords">${Number(lat).toFixed(3)}°, ${Number(lng).toFixed(3)}°</div>
           <div class="temp">${Math.round(data.main.temp)}°C</div>
           <div class="desc">☁️ الحالة: ${desc}</div>
           <div class="details">
@@ -306,8 +348,51 @@
           </div>
         `;
       } catch (err) {
-        card.innerHTML = '<p class="hint" style="color:#f87171;">❌ تعذر جلب البيانات، حاول مرة أخرى</p>';
+        contentEl.innerHTML = '<p class="hint" style="color:#f87171;">❌ تعذر جلب البيانات، تحقق من الاتصال أو المفتاح</p>';
       }
+    }
+
+    async function searchCity(query) {
+      const q = query.trim();
+      if (!q) return;
+
+      // تطابق سريع لمدن معروفة محلياً
+      const localMatch = cities.find(c => c.name === q);
+      if (localMatch) {
+        rotLng = -localMatch.lng;
+        rotLat = Math.max(-1.2, Math.min(1.2, localMatch.lat * Math.PI / 180));
+        await fetchWeatherByCoords(localMatch.lat, localMatch.lng, localMatch.name);
+        return;
+      }
+
+      contentEl.innerHTML = '<p class="hint">🔎 جاري البحث عن المدينة...</p>';
+      try {
+        const geoUrl = `https://api.openweathermap.org/geo/1.0/direct?q=${encodeURIComponent(q)}&limit=1&appid=${API_KEY}`;
+        const res = await fetch(geoUrl);
+        const list = await res.json();
+        if (!Array.isArray(list) || list.length === 0) {
+          contentEl.innerHTML = '<p class="hint" style="color:#f87171;">⚠️ لم يتم العثور على المدينة، جرّب كتابتها بالإنجليزية (مثال: Batna أو Merouana)</p>';
+          return;
+        }
+        const item = list[0];
+        rotLng = -item.lon;
+        rotLat = Math.max(-1.2, Math.min(1.2, item.lat * Math.PI / 180));
+        const label = (item.local_names && item.local_names.ar) ? item.local_names.ar : item.name;
+        await fetchWeatherByCoords(item.lat, item.lon, label);
+      } catch (e) {
+        contentEl.innerHTML = '<p class="hint" style="color:#f87171;">❌ خطأ أثناء البحث عن المدينة</p>';
+      }
+    }
+
+    searchBtn.addEventListener('click', () => searchCity(citySearch.value));
+    citySearch.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') searchCity(citySearch.value);
+    });
+
+    function handleGlobeClick(x, y) {
+      const coords = screenToLatLng(x, y);
+      if (!coords) return;
+      fetchWeatherByCoords(coords.lat, coords.lng);
     }
 
     draw();
